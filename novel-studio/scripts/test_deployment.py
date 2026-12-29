@@ -63,6 +63,8 @@ class DeploymentTest(unittest.TestCase):
             path = self.project / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"private")
+        # Simulate a host that does not retain executable file permissions.
+        (self.project / "bin/novel-mcp").chmod(0o644)
         for os_name, arch in (("Darwin", "arm64"), ("Windows", "AMD64"), ("Linux", "x86_64")):
             archive = portable_archive(self.project, os_name, arch)
             checksum = archive.with_name(archive.name + ".sha256")
@@ -75,7 +77,10 @@ class DeploymentTest(unittest.TestCase):
                 with tarfile.open(archive) as tf:
                     paths = tf.getnames()
                     entry = next(x for x in tf if x.name.endswith("bin/novel-mcp"))
-                    self.assertTrue(entry.mode & 0o111)
+                    self.assertEqual(entry.mode & 0o777, 0o755)
+                    for item in tf.getmembers():
+                        executable = "/bin/" in item.name or "/MacOS/" in item.name
+                        self.assertEqual(item.mode & 0o777,0o755 if executable else 0o644)
             self.assertTrue(any(p.endswith("/SKILL.md") for p in paths))
             self.assertTrue(any(p.endswith("/scripts/install_codex.py") for p in paths))
             self.assertFalse(any(p.endswith((".bak", ".txt", ".db", ".toml")) for p in paths))

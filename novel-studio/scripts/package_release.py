@@ -54,6 +54,9 @@ def portable_archive(project, system, machine):
         with tarfile.open(archive, "w:gz") as tf:
             for name in files:
                 info = tf.gettarinfo(str(project / name), prefix + name)
+                # Windows filesystems do not report Unix executable bits.
+                # Set target permissions explicitly, even when cross-testing.
+                info.mode = 0o755 if name.startswith("bin/") or "/MacOS/" in name else 0o644
                 info.uid = info.gid = 0
                 info.uname = info.gname = ""
                 with (project / name).open("rb") as source:

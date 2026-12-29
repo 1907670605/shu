@@ -25,13 +25,13 @@ jobs:
     env:
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Install Linux native dependencies
@@ -51,20 +51,25 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           bash build.sh
-      - name: Check database, MCP protocol, V2 memory, and scale
+      - name: Test Rust targets and build the desktop test host
         run: |
           cargo test --locked --release
           cargo build --locked --release --example ui_test_host
-          python tests/mcp.py
-          python tests/v2.py
-          python tests/memory_cases.py
-          python tests/scale.py
-          python scripts/test_deployment.py
+      - name: Verify MCP protocol and transactions
+        run: python tests/mcp.py
+      - name: Verify migration and workflow recovery
+        run: python tests/v2.py
+      - name: Verify context and state replay
+        run: python tests/memory_cases.py
+      - name: Verify large book backup and restore
+        run: python tests/scale.py
+      - name: Verify packaging permissions and install scripts
+        run: python scripts/test_deployment.py
       - name: Make allowlisted portable package
         run: python scripts/package_release.py
       - name: Verify standalone package after relocation
         run: python tests/portable.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: portable-${{ matrix.os }}
           path: novel-studio/release/*
@@ -77,7 +82,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v6
         with:
           pattern: portable-*
           merge-multiple: true
