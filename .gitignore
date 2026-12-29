@@ -1,0 +1,19 @@
+# Per-machine Codex settings, private writing data and recovery files.
+/.agents/
+/.codex/
+/.codebase-memory/
+.DS_Store
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.bak
+local-data/
+NovelStudio/
+Inbox/
+*.key
+*.pem
+*.p12
+*.pfx
+__pycache__/

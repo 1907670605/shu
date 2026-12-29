@@ -1,0 +1,20 @@
+{
+  "productName": "Novel Studio",
+  "identifier": "local.novel.studio",
+  "version": "2.0.0",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [
+      {
+        "title": "Novel Studio · 小说工作室",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 880,
+        "minHeight": 590
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data:"
+    }
+  }
+}

@@ -1,0 +1,93 @@
+name: Novel Studio portable builds
+
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [master, main]
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+        working-directory: novel-studio
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev
+      - name: Select stable Rust and verify versioned release tags
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            python -c 'import json,os; assert os.environ["GITHUB_REF_NAME"]=="v"+json.load(open("tauri.conf.json",encoding="utf-8"))["version"]'
+          fi
+      - name: Compile application and MCP service
+        run: |
+          npm ci --no-audit --no-fund
+          bash build.sh
+      - name: Check database, MCP protocol, V2 memory, and scale
+        run: |
+          cargo test --locked --release
+          cargo build --locked --release --example ui_test_host
+          python tests/mcp.py
+          python tests/v2.py
+          python tests/memory_cases.py
+          python tests/scale.py
+          python scripts/test_deployment.py
+      - name: Make allowlisted portable package
+        run: python scripts/package_release.py
+      - name: Verify standalone package after relocation
+        run: python tests/portable.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: portable-${{ matrix.os }}
+          path: novel-studio/release/*
+          if-no-files-found: error
+
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-*
+          merge-multiple: true
+          path: archives
+      - name: Verify and attach portable packages to a draft
+        working-directory: archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check *.sha256
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "Novel Studio $GITHUB_REF_NAME" \
+            --generate-notes ./*.tar.gz ./*.zip ./*.sha256
