@@ -45,6 +45,19 @@ with tempfile.TemporaryDirectory() as root:
  p.stdin.close();p.wait()
  p=start(False)
  call('apply_changes',fail='READ_ONLY')
+ call('delete_novel',fail='READ_ONLY')
+ call('restore_novel',fail='READ_ONLY')
+ assert call('list_deleted_novels')==[]
+ schema={x['name']:x for x in rpc('tools/list')['tools']}
+ assert call('get_capabilities')['character_consistency']
+ for tool in ['get_character_history','review_character_consistency']:
+  assert schema[tool]['annotations']['readOnlyHint']
+ assert schema['get_writing_context']['inputSchema']['properties']['character_ids']['items']['type']=='string'
+ assert write('get_character_history',chapter_id=cid,id=pid)['data']['total']==0
+ report=write('review_character_consistency',chapter_id=cid,draft='林安进门。',character_ids=[pid])
+ assert report['book_rev']==3 and report['data']['character_count']==1
+ assert write('get_records',id=cid)['data']['body']==commit['body']
+ write('review_character_consistency',fail='INVALID_INPUT',chapter_id=cid,viewer_id='reader')
  assert len(call('list_novels'))==1
  p.stdin.close();p.wait()
  print('PASS MCP stdio, readonly, context, state, FTS, history, rollback, stale writes and idempotence')

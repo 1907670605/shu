@@ -60,7 +60,7 @@ fn encode(dir: &Path, chunks: &[String], key: &str, limit: usize, prune: bool) -
     );
     Ok(serde_json::from_slice(&output.stdout)?)
 }
-fn grams(t: &str) -> HashSet<String> {
+pub(crate) fn grams(t: &str) -> HashSet<String> {
     let chars: Vec<_> = t.chars().filter(|c| c.is_alphanumeric()).collect();
     if chars.len() < 2 {
         return chars.into_iter().map(|c| c.to_string()).collect();

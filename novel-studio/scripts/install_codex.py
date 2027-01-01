@@ -1,10 +1,12 @@
-"""Install MCP and the writing Skill inside the source / release workspace."""
+"""Install MCP and the writing skills inside the source / release workspace."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import tempfile
+
+SKILL_NAMES = ("novel-writing", "novel-narration", "novel-emotion", "story-principles")
 
 
 def digest(payload):
@@ -25,20 +27,17 @@ def write_file(target, payload):
 def install(project, mode):
     workspace = project.parent
     config = workspace / ".codex/config.toml"
-    installed = workspace / ".agents/skills/novel-writing"
-    skill = project / "skills/novel-writing"
+    skills_dir = workspace / ".agents/skills"
     command = project / "bin" / ("novel-mcp.exe" if os.name == "nt" else "novel-mcp")
     if not command.is_file() or not os.access(command, os.X_OK):
         raise SystemExit(f"未找到可执行服务，请先构建或解压完整发布包。{command}")
 
     # Refuse to follow external links into a different project or home folder.
-    for directory in (config.parent, installed.parent.parent, installed.parent):
+    for directory in (config.parent, skills_dir.parent, skills_dir):
         if directory.is_symlink() or directory.resolve() != directory:
             raise SystemExit(f"配置目录为链接，请手动检查 {directory}")
     if config.is_symlink() and config.resolve() != project / "novel-mcp.toml":
         raise SystemExit(f"配置链接指向其他位置，请手动检查 {config}")
-    if installed.is_symlink() and installed.resolve() != skill:
-        raise SystemExit(f"Skill 链接指向其他位置，请手动检查 {installed}")
 
     stanza = (
         "[mcp_servers.novel-manager]\n"
@@ -57,13 +56,20 @@ def install(project, mode):
                 f"保留现有配置。请在 {config} 手动核对以下条目后重新执行。\n{stanza}"
             )
 
-    if not (skill / "SKILL.md").is_file():
-        raise SystemExit("缺少创作 Skill")
-    # Sync only known files. Preserve custom instructions and unrelated helpers.
-    if not installed.is_symlink():
+    # Check every skill before updating any. Preserve local edits and unrelated helpers.
+    pending = []
+    for name in SKILL_NAMES:
+        installed = skills_dir / name
+        skill = project / "skills" / name
+        source = skill / "SKILL.md"
+        if not source.is_file():
+            raise SystemExit(f"缺少创作 Skill {source}")
+        if installed.is_symlink():
+            if installed.resolve() != skill:
+                raise SystemExit(f"Skill 链接指向其他位置，请手动检查 {installed}")
+            continue
         if installed.resolve() != installed:
             raise SystemExit(f"Skill 目录指向其他位置，请手动检查 {installed}")
-        source = skill / "SKILL.md"
         dest = installed / "SKILL.md"
         stamp = installed / ".novel-studio.sha256"
         if dest.is_symlink() or stamp.is_symlink():
@@ -72,6 +78,9 @@ def install(project, mode):
         previous = stamp.read_text().strip() if stamp.is_file() else ""
         if dest.is_file() and dest.read_bytes() != payload and digest(dest.read_bytes()) != previous:
             raise SystemExit(f"检测到自行编辑的 Skill，请手动合并 {dest}")
+        pending.append((dest, stamp, payload))
+
+    for dest, stamp, payload in pending:
         write_file(dest, payload)
         write_file(stamp, digest(payload).encode())
 

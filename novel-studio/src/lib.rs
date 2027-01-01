@@ -11,6 +11,8 @@ use std::{
 const STEPS: [&str; 6] = ["规划", "写前核对", "正文", "审校", "提取", "复核"];
 pub const KINDS: &str = "novel idea volume arc chapter scene character relation knowledge reveal item skill faction location rule event fact foreshadowing task plot issue preference";
 pub const WRITES: &[&str] = &[
+    "delete_novel",
+    "restore_novel",
     "create_novel",
     "apply_changes",
     "commit_chapter",
@@ -47,6 +49,21 @@ fn n(v: &V, k: &str) -> i64 {
 }
 fn arr(v: &V) -> &[V] {
     v.as_array().map(|a| a.as_slice()).unwrap_or_default()
+}
+fn character_ids(a: &V) -> Result<&[V]> {
+    let Some(ids) = a.get("character_ids") else {
+        return Ok(&[]);
+    };
+    let mut seen = HashSet::new();
+    ensure!(
+        ids.is_array()
+            && arr(ids).iter().all(|v| {
+                let id = strv(v);
+                !id.is_empty() && seen.insert(id)
+            }),
+        "INVALID_INPUT character_ids 需要不重复的人物 ID 数组"
+    );
+    Ok(arr(ids))
 }
 fn valid(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|x| x.is_ascii_hexdigit())
@@ -408,6 +425,17 @@ fn write(c: &Connection, name: &str, a: &V, author: bool) -> Result<V> {
             }
         }
         if chapter && name == "commit_chapter" && i == 0 {
+            // Validate after the batch, so @local characters work too.
+            for person in character_ids(a)? {
+                let target = aliases
+                    .get(strv(person))
+                    .map(String::as_str)
+                    .unwrap_or(strv(person));
+                let links = d["links"].as_array_mut().unwrap();
+                if !links.iter().any(|v| v == target) {
+                    links.push(json!(target));
+                }
+            }
             if let Some(flow) = a["workflow"].as_object() {
                 for (key, value) in flow {
                     ensure!(
@@ -507,6 +535,28 @@ fn write(c: &Connection, name: &str, a: &V, author: bool) -> Result<V> {
     }
     let index = light(c)?;
     check_graph(&index, &seen)?;
+    if name == "commit_chapter" && a.get("character_ids").is_some() {
+        let people: HashSet<_> = index
+            .iter()
+            .filter(|r| {
+                r["kind"] == "character"
+                    && r["archived"] != true
+                    && !matches!(s(r, "status"), "取消" | "废弃")
+            })
+            .map(|r| s(r, "id"))
+            .collect();
+        for id in character_ids(a)? {
+            ensure!(
+                people.contains(
+                    aliases
+                        .get(strv(id))
+                        .map(String::as_str)
+                        .unwrap_or(strv(id))
+                ),
+                "INVALID_REFERENCE 请指定有效人物"
+            );
+        }
+    }
     let mut review = vec![];
     if !invalidate.is_empty() || !first_drafts.is_empty() || !summary_parents.is_empty() {
         let mut flagged = HashSet::new();
@@ -600,7 +650,7 @@ fn query(c: &Connection, name: &str, a: &V) -> Result<V> {
         ensure!(rev(c)? == at, "VERSION_CONFLICT 材料已更新")
     }
     match name {
-        "get_world_snapshot" | "get_writing_context" | "analyze_change_impact" | "audit_memory" | "get_writing_tasks" => {
+        "get_world_snapshot" | "get_writing_context" | "get_character_history" | "review_character_consistency" | "analyze_change_impact" | "audit_memory" | "get_writing_tasks" => {
             let records = rows(c,
                 "select json_remove(doc,'$.body','$.summary','$.excerpt') from records order by pos,id", [])?;
             memory::query_v2(c, name, a, &records)
@@ -737,16 +787,32 @@ pub fn call(name: &str, a: &V, author: bool) -> Result<V> {
     let root = home();
     if name == "get_capabilities" {
         return Ok(
-            json!({"version":"2.0","kinds":KINDS,"local_embeddings":retrieval::available()}),
+            json!({"version":concat!(env!("CARGO_PKG_VERSION_MAJOR"),".",env!("CARGO_PKG_VERSION_MINOR")),"kinds":KINDS,"local_embeddings":retrieval::available(),
+                "character_consistency":true, "novel_trash":true}),
         );
+    }
+    let moving = matches!(name, "delete_novel" | "restore_novel");
+    let _guard = library::shelf_guard(&root, moving)?;
+    if moving {
+        let id = req(a, "novel_id")?;
+        ensure!(valid(id), "NOT_FOUND 无效作品标识");
+        return library::move_book(&root, id, a, name == "delete_novel");
     }
     library::ensure_library(&root)?;
     if author && matches!(name, "transfer_info" | "import_backups") {
         return library::transfer(name, &root);
     }
-    if name == "list_novels" {
+    if matches!(name, "list_novels" | "list_deleted_novels") {
+        let shelf = if name == "list_deleted_novels" {
+            library::trash(&root)?
+        } else {
+            root.clone()
+        };
         let mut list = vec![];
-        for e in fs::read_dir(&root)? {
+        if !shelf.try_exists()? {
+            return Ok(json!(list));
+        }
+        for e in fs::read_dir(&shelf)? {
             let e = e?;
             let id = e.file_name().to_string_lossy().to_string();
             let file = e.path().join("novel.db");
@@ -773,6 +839,10 @@ pub fn call(name: &str, a: &V, author: bool) -> Result<V> {
         req(a, "novel_id")?.to_owned()
     };
     ensure!(valid(&id), "NOT_FOUND 无效作品标识");
+    ensure!(
+        name != "create_novel" || !library::trash(&root)?.join(&id).try_exists()?,
+        "DELETED 作品在回收站，恢复后再操作"
+    );
     let dir = root.join(&id);
     ensure!(!dir.is_symlink(), "无效目录");
     let file = dir.join("novel.db");

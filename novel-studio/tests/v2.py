@@ -23,7 +23,7 @@ class Upgrade(unittest.TestCase):
         self.book = self.run_tool("create_novel", title="未寄出的信", request_id="news")["novel_id"]
 
     def run_tool(self, name, desktop=False, **params):
-        if hasattr(self, "book") and name not in ("list_novels","get_capabilities"):
+        if hasattr(self, "book") and name not in ("list_novels","get_capabilities","list_deleted_novels","create_novel"):
             params["novel_id"] = self.book
         invoke = [str(HOST)] if desktop else [str(MCP), "--mode", "read-write", "--call", name]
         arguments = {"name": name, "args": params} if desktop else params
@@ -35,6 +35,36 @@ class Upgrade(unittest.TestCase):
     def update(self, rev, *changes):
         return self.run_tool("apply_changes", request_id=uuid.uuid4().hex, base_rev=rev,
                              changes=changes)["saved"]
+
+    def test_move_whole_book_and_restore(self):
+        chapter=self.update(1,dict(kind="chapter",title="回程"))[0]["id"]
+        self.run_tool("commit_chapter",base_rev=2,chapter_id=chapter,expected_version=1,
+            title="回程",body="原稿仍在。",summary="回家",request_id="draft")
+        info=dict(title="未寄出的信",base_rev=3)
+        other=self.run_tool("create_novel",title=info["title"],request_id="other")["novel_id"]
+        before=self.root/self.book
+        files={p.name for p in before.iterdir()}
+        for invalid in [dict(info,title="错误书名"),dict(info,base_rev=1)]:
+            with self.assertRaisesRegex(AssertionError,"VERSION_CONFLICT"):
+                self.run_tool("delete_novel",**invalid)
+        self.assertTrue(self.run_tool("delete_novel",**info)["deleted"])
+        self.assertFalse(before.exists())
+        self.assertTrue(files <= {p.name for p in (self.root/"Trash"/self.book).iterdir()})
+        self.assertEqual([r["novel_id"] for r in self.run_tool("list_novels")],[other])
+        self.assertEqual(self.run_tool("list_deleted_novels")[0]["novel_id"],self.book)
+        with self.assertRaisesRegex(AssertionError,"NOT_FOUND"):
+            self.run_tool("get_novel")
+        with self.assertRaisesRegex(AssertionError,"DELETED"):
+            self.run_tool("create_novel",title=info["title"],request_id="news")
+        before.mkdir()
+        with self.assertRaisesRegex(AssertionError,"CONFLICT"):
+            self.run_tool("restore_novel",**info)
+        before.rmdir()
+        self.assertFalse(self.run_tool("restore_novel",**info)["deleted"])
+        self.assertEqual(self.run_tool("list_deleted_novels"),[])
+        self.assertEqual(self.run_tool("get_records",id=chapter)["data"]["body"],"原稿仍在。")
+        self.assertEqual(self.run_tool("list_versions",id=chapter)["data"]["total"],2)
+        self.assertEqual(self.run_tool("get_novel")["book_rev"],3)
 
     def test_old_backup_is_upgraded_as_new_book(self):
         saved = self.update(1, dict(kind="chapter", title="渡口", local_id="@c"),

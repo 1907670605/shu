@@ -6,11 +6,14 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from install_codex import install
 from package_release import contents, portable_archive
 from windows_icon import make_ico
+
+EXPECTED_SKILLS = ("novel-writing", "novel-narration", "novel-emotion", "story-principles")
 
 
 class DeploymentTest(unittest.TestCase):
@@ -39,7 +42,22 @@ class DeploymentTest(unittest.TestCase):
         executable = "novel-mcp.exe" if os.name == "nt" else "novel-mcp"
         expected = new / "novel-studio/bin" / executable
         self.assertIn(json.dumps(str(expected), ensure_ascii=False), result)
-        self.assertEqual((new / ".agents/skills/novel-writing/SKILL.md").read_bytes(), b"fixture")
+        for name in EXPECTED_SKILLS:
+            self.assertEqual((new / ".agents/skills" / name / "SKILL.md").read_bytes(), b"fixture")
+
+    def test_upgrade_skills(self):
+        skills = self.workspace / ".agents/skills"
+        # Upgrade through the earlier releases, each adding one skill.
+        for count in range(1, len(EXPECTED_SKILLS)):
+            with patch("install_codex.SKILL_NAMES", EXPECTED_SKILLS[:count]):
+                install(self.project, "read-only")
+            self.assertEqual((skills / EXPECTED_SKILLS[count - 1] / "SKILL.md").read_bytes(), b"fixture")
+            self.assertFalse((skills / EXPECTED_SKILLS[count]).exists())
+        (self.project / "skills/novel-writing/SKILL.md").write_bytes(b"new edition")
+        install(self.project, "read-only")
+        self.assertEqual((skills / "novel-writing/SKILL.md").read_bytes(), b"new edition")
+        for name in EXPECTED_SKILLS[1:]:
+            self.assertEqual((skills / name / "SKILL.md").read_bytes(), b"fixture")
 
     def test_custom_config(self):
         self.config.parent.mkdir()
@@ -56,6 +74,23 @@ class DeploymentTest(unittest.TestCase):
             install(self.project, "read-write")
         self.assertEqual(skill.read_bytes(), b"personal writing rules")
         self.assertIn("read-only", self.config.read_text(encoding="utf-8"))
+
+    def test_custom_skill_blocks_partial_upgrade(self):
+        install(self.project, "read-only")
+        skills = self.workspace / ".agents/skills"
+        for name in EXPECTED_SKILLS:
+            (self.project / "skills" / name / "SKILL.md").write_bytes(b"new edition")
+        for edited in EXPECTED_SKILLS[1:]:
+            with self.subTest(edited=edited):
+                custom = skills / edited / "SKILL.md"
+                custom.write_bytes(b"personal rules")
+                with self.assertRaisesRegex(SystemExit, edited):
+                    install(self.project, "read-write")
+                for name in EXPECTED_SKILLS:
+                    expected = b"personal rules" if name == edited else b"fixture"
+                    self.assertEqual((skills / name / "SKILL.md").read_bytes(), expected)
+                self.assertIn("read-only", self.config.read_text(encoding="utf-8"))
+                custom.write_bytes(b"fixture")
 
     def test_archives(self):
         for name in ("local-data/book/novel.db", "bin/private.bak", "novel-mcp.toml",
@@ -81,7 +116,8 @@ class DeploymentTest(unittest.TestCase):
                     for item in tf.getmembers():
                         executable = "/bin/" in item.name or "/MacOS/" in item.name
                         self.assertEqual(item.mode & 0o777,0o755 if executable else 0o644)
-            self.assertTrue(any(p.endswith("/SKILL.md") for p in paths))
+            for name in EXPECTED_SKILLS:
+                self.assertTrue(any(p.endswith(f"/skills/{name}/SKILL.md") for p in paths))
             self.assertTrue(any(p.endswith("/scripts/install_codex.py") for p in paths))
             self.assertFalse(any(p.endswith((".bak", ".txt", ".db", ".toml")) for p in paths))
 

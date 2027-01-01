@@ -48,6 +48,8 @@ import {
 } from "lucide-vue-next";
 import Memory from "./Memory.vue";
 import MemoryFields from "./MemoryFields.vue";
+import CharacterFields from "./CharacterFields.vue";
+import characterGroups from "./character.json";
 import Theme from "./Theme.vue";
 import Ink from "./Ink.vue";
 type Doc = Record<string, any>;
@@ -102,7 +104,7 @@ const fieldMap: Record<string, string[]> = {
   arc: ["阶段目标", "阻力", "关键转折"],
   chapter: ["视角", "时间地点", "本章目标", "禁写内容", "收尾"],
   scene: ["目标", "转折"],
-  character: ["别名", "年龄", "性格", "身份", "动机", "口吻", "初始状态"],
+  character: ["别名", "年龄", "身份", "动机"],
   relation: ["关系双方", "关系方向", "转折原因"],
   knowledge: ["获知方式", "是否误解"],
   reveal: ["范围"],
@@ -116,7 +118,20 @@ const fieldMap: Record<string, string[]> = {
   task: ["期限", "完成依据"],
   issue: ["严重度", "处理建议"],
   fact: ["属性", "原值", "变为"],
-  event: ["属性", "原值", "变为", "故事时间", "前因", "结果"],
+  event: [
+    "情境",
+    "行为",
+    "动机",
+    "取舍",
+    "代价",
+    "标签",
+    "结果",
+    "属性",
+    "原值",
+    "变为",
+    "故事时间",
+    "前因",
+  ],
   foreshadowing: ["预计回收", "实际回收"],
   preference: ["适用范围", "偏好", "禁止事项"],
 };
@@ -136,7 +151,9 @@ const statuses = [
 ];
 const library = ref<Doc[]>([]),
   shelf = ref(true),
-  archive = ref(false),
+  shelfView = ref<"active" | "archive" | "trash">("active"),
+  deletedBooks = ref<Doc[]>([]),
+  shelfBook = ref<Doc>(),
   novel = ref(""),
   records = shallowRef<Doc[]>([]),
   rev = ref(0),
@@ -186,7 +203,13 @@ const workflow = ["规划", "写前核对", "正文", "审校", "提取", "复�
 const stepCount = computed(
   () => workflow.filter((key) => doc.value?.fields[key] === "完成").length,
 );
-const memoryModes = ["context", "snapshot", "impact"] as const;
+const memoryModes = [
+  "context",
+  "snapshot",
+  "impact",
+  "review",
+  "behavior",
+] as const;
 type MemoryMode = (typeof memoryModes)[number];
 const memoryMode = computed(() => memoryModes.find((x) => x === modal.value));
 function openMemory(mode: MemoryMode) {
@@ -268,10 +291,17 @@ watch(
   },
   { flush: "post" },
 );
-const filtered = computed(() =>
-  library.value.filter(
-    (r) => r.archived === archive.value && r.title.includes(filter.value),
-  ),
+const filtered = computed(() => {
+  const source =
+    shelfView.value === "trash"
+      ? deletedBooks.value
+      : library.value.filter(
+          (r) => r.archived === (shelfView.value === "archive"),
+        );
+  return source.filter((r) => r.title.includes(filter.value));
+});
+const characterKeys = new Set(
+  characterGroups.flatMap((group) => Object.keys(group.fields)),
 );
 const meta = computed(() =>
   doc.value
@@ -279,7 +309,9 @@ const meta = computed(() =>
         new Set([
           ...(fieldMap[doc.value.kind] || []),
           ...Object.keys(doc.value.fields).filter(
-            (f) => doc.value?.kind !== "chapter" || !workflow.includes(f),
+            (f) =>
+              (doc.value?.kind !== "chapter" || !workflow.includes(f)) &&
+              (doc.value?.kind !== "character" || !characterKeys.has(f)),
           ),
         ]),
       )
@@ -333,8 +365,51 @@ function fail(e: any) {
 }
 const api = async (name: string, args: Doc = {}) =>
   invoke<any>("operate", { name, args: { novel_id: novel.value, ...args } });
+let shelfRead = 0;
 async function loadShelf() {
-  library.value = await api("list_novels");
+  const request = ++shelfRead;
+  const books = await api("list_novels");
+  const trash =
+    shelfView.value === "trash" ? await api("list_deleted_novels") : [];
+  if (request !== shelfRead) return;
+  library.value = books;
+  deletedBooks.value = trash;
+}
+async function switchShelf(view: "active" | "archive" | "trash") {
+  shelfView.value = view;
+  filter.value = "";
+  await loadShelf();
+}
+function askDelete(book: Doc) {
+  shelfBook.value = book;
+  modal.value = "deleteBook";
+}
+async function moveBook(book: Doc, deleting: boolean) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await api(deleting ? "delete_novel" : "restore_novel", {
+      novel_id: book.novel_id,
+      title: book.title,
+      base_rev: book.book_rev,
+    });
+    if (!deleting) {
+      shelfView.value = book.archived ? "archive" : "active";
+      filter.value = "";
+    }
+    flash(
+      deleting
+        ? "已移入回收站，可在书架恢复"
+        : book.archived
+          ? "已恢复到已归档"
+          : "作品已恢复",
+    );
+  } finally {
+    modal.value = "";
+    shelfBook.value = undefined;
+    busy.value = false;
+    await loadShelf();
+  }
 }
 async function showFiles() {
   await invoke("show_files", { novelId: shelf.value ? "" : novel.value });
@@ -350,7 +425,7 @@ async function importBackups() {
   try {
     imported.value = await api("import_backups");
     if (imported.value!.imported.length) {
-      archive.value = false;
+      shelfView.value = "active";
       filter.value = "";
     }
     await loadShelf();
@@ -545,6 +620,14 @@ function newForm(k: string) {
   modal.value = "new";
   nextTick(() => document.getElementById("newtitle")?.focus());
 }
+function newCharacterIssue(chapterId: string, personId: string) {
+  newForm("issue");
+  Object.assign(draft.value, {
+    source: chapterId,
+    links: [personId],
+    title: `${title(personId)} · ${title(chapterId)}的选择待核对`.slice(0, 160),
+  });
+}
 async function create() {
   if (!draft.value.title.trim() || busy.value || !(await settle())) return;
   busy.value = true;
@@ -554,6 +637,8 @@ async function create() {
         ...draft.value,
         request_id: uuid(),
       });
+      shelfView.value = "active";
+      filter.value = "";
       await openBook(r.novel_id);
     } else {
       const r = await commit([draft.value]);
@@ -856,7 +941,7 @@ defineExpose({ fail });
       <header>
         <div class="brand">
           <span class="mark"><BookOpen /></span>Novel Studio
-          <span class="badge version">V2.0</span>
+          <span class="badge version">V2.1</span>
         </div>
         <i /> <Theme /><button @click="openTransfer">
           <FolderInput />迁移作品</button
@@ -876,41 +961,83 @@ defineExpose({ fail });
             </div>
           </div>
           <div class="row shelfTabs">
-            <button :class="{ selected: !archive }" @click="archive = false">
+            <button
+              :class="{ selected: shelfView === 'active' }"
+              @click="switchShelf('active')"
+            >
               全部作品
               <b>{{ library.filter((r) => !r.archived).length }}</b></button
-            ><button :class="{ selected: archive }" @click="archive = true">
+            ><button
+              :class="{ selected: shelfView === 'archive' }"
+              @click="switchShelf('archive')"
+            >
               已归档</button
+            ><button
+              :class="{ selected: shelfView === 'trash' }"
+              @click="switchShelf('trash')"
+            >
+              回收站</button
             ><i /><label class="finder"
               ><Search /><input placeholder="搜索书名" v-model="filter"
             /></label>
           </div>
           <div class="grid">
-            <button
+            <div
+              class="book-card"
               v-for="(book, i) in filtered"
               :key="book.novel_id"
-              class="book"
-              @click="openBook(book.novel_id)"
             >
-              <div class="cover" :class="'c' + (i % 4)">
-                <strong>{{ book.title.slice(0, 8) }}</strong><BookOpen />
-              </div>
-              <div class="bookdesc">
-                <h3>{{ book.title }}</h3>
-                <span
-                  >{{ book.fields.题材 || "未分类" }} · {{ book.status }}</span
-                >
-                <p>
-                  {{
-                    book.body || book.fields.核心设定 || "打开作品，开始创作"
-                  }}
-                </p>
-                <small>{{ date(book.updated) }} 更新</small>
-              </div>
-              <ChevronRight />
-            </button>
+              <button
+                class="book"
+                :disabled="busy"
+                :title="book.title"
+                :aria-label="
+                  shelfView === 'trash'
+                    ? '恢复《' + book.title + '》'
+                    : book.title
+                "
+                @click="
+                  shelfView === 'trash'
+                    ? moveBook(book, false)
+                    : openBook(book.novel_id)
+                "
+              >
+                <div class="cover" :class="'c' + (i % 4)">
+                  <strong>{{ book.title.slice(0, 8) }}</strong><BookOpen />
+                </div>
+                <div class="bookdesc">
+                  <h3>{{ book.title }}</h3>
+                  <span
+                    >{{ book.fields.题材 || "未分类" }} ·
+                    {{ book.status }}</span
+                  >
+                  <p>
+                    {{
+                      book.body || book.fields.核心设定 || "打开作品，开始创作"
+                    }}
+                  </p>
+                  <small v-if="shelfView === 'trash'" class="restore-book"
+                    ><RotateCcw />{{
+                      book.archived ? "恢复到已归档" : "恢复作品"
+                    }}</small
+                  >
+                  <small v-else>{{ date(book.updated) }} 更新</small>
+                </div>
+                <ChevronRight />
+              </button>
+              <button
+                v-if="shelfView !== 'trash'"
+                class="delete-book"
+                :disabled="busy"
+                title="删除作品"
+                :aria-label="'删除《' + book.title + '》'"
+                @click="askDelete(book)"
+              >
+                <Trash2 />
+              </button>
+            </div>
             <button
-              v-if="!filter && !archive"
+              v-if="!filter && shelfView === 'active'"
               class="newbook"
               @click="newForm('novel')"
             >
@@ -921,8 +1048,15 @@ defineExpose({ fail });
               </div>
             </button>
           </div>
-          <div class="empty" v-if="!filtered.length && (archive || filter)">
-            没有匹配的作品
+          <div
+            class="empty"
+            v-if="!filtered.length && (shelfView !== 'active' || filter)"
+          >
+            {{
+              shelfView === "trash" && !filter
+                ? "回收站是空的"
+                : "没有匹配的作品"
+            }}
           </div>
           <div class="hint">
             <HardDrive />作品保存在本机　·　前往 Codex 讨论大纲、续写与修订
@@ -1184,6 +1318,9 @@ defineExpose({ fail });
               <button class="pale wide" @click="openMemory('context')">
                 <Eye />创作上下文
               </button>
+              <button class="wide" @click="openMemory('review')">
+                <Users />人物一致性复核
+              </button>
               <details class="workflow">
                 <summary>
                   <Workflow />创作流程
@@ -1201,6 +1338,14 @@ defineExpose({ fail });
                   </label>
                 </div>
               </details>
+            </div>
+            <div
+              v-if="tab === '详情' && doc.kind === 'character'"
+              class="memory-tools"
+            >
+              <button class="pale wide" @click="openMemory('behavior')">
+                <History />回查人物行为
+              </button>
             </div>
             <fieldset
               :disabled="doc.archived || doc.locked || busy"
@@ -1237,6 +1382,16 @@ defineExpose({ fail });
                 :chapters="chapters"
                 :active="active"
                 :types="types"
+              />
+              <CharacterFields
+                v-if="
+                  ['character', 'chapter', 'scene', 'relation'].includes(
+                    doc.kind,
+                  )
+                "
+                :key="doc.id"
+                :entry="doc"
+                :active="active"
               />
               <label v-for="f in meta" :key="f"
                 >{{ f }}<input v-model="doc.fields[f]" placeholder="未填写"
@@ -1356,6 +1511,12 @@ defineExpose({ fail });
               <button class="record" @click="openMemory('snapshot')">
                 <Clock3 />世界状态
               </button>
+              <button class="record" @click="openMemory('behavior')">
+                <History />回查人物行为
+              </button>
+              <button class="record" @click="openMemory('review')">
+                <Users />人物一致性复核
+              </button>
               <button class="record" @click="auditMemory()">
                 <ListChecks />记忆核查
               </button>
@@ -1406,7 +1567,31 @@ defineExpose({ fail });
           :api="api"
           :dirty="dirty"
           @open="select($event)"
+          @issue="newCharacterIssue"
         />
+        <template v-if="modal === 'deleteBook' && shelfBook">
+          <h2>删除作品</h2>
+          <p class="delete-title">
+            要将《{{ shelfBook.title }}》移入回收站吗？
+          </p>
+          <p>
+            上次更新 {{ date(shelfBook.updated) }} · 修订
+            {{ shelfBook.book_rev }}
+          </p>
+          <p>
+            正文、人物资料、历史版本和书内备份会一起保留。可在书架的「回收站」恢复整本书。
+          </p>
+          <div class="row">
+            <i /><button @click="modal = ''" :disabled="busy">取消</button>
+            <button
+              class="primary"
+              :disabled="busy"
+              @click="moveBook(shelfBook, true)"
+            >
+              移入回收站
+            </button>
+          </div>
+        </template>
         <template v-if="modal === 'transfer' && transfer">
           <h2>迁移作品</h2>
           <p>
@@ -1454,7 +1639,12 @@ defineExpose({ fail });
         </template>
         <form v-if="modal === 'new'" @submit.prevent="create">
           <h2>{{ shelf ? "新建作品" : "新建" + types[draft.kind] }}</h2>
-          <label v-if="!shelf"
+          <p v-if="draft.kind === 'issue' && draft.links?.length">
+            已关联人物「{{
+              title(draft.links[0])
+            }}」。请记录原句、人物依据和需要核对的地方。
+          </p>
+          <label v-else-if="!shelf"
             >记录类型<select
               v-model="draft.kind"
               @change="

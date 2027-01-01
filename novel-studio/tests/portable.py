@@ -48,8 +48,9 @@ def verify(archive, temp):
         service = project/"bin"/("novel-mcp.exe" if os.name=="nt" else "novel-mcp")
         assert json.dumps(str(service), ensure_ascii=False) in settings
         assert mode in settings
-        skill="skills/novel-writing/SKILL.md"
-        assert (workspace/".agents"/skill).read_bytes() == (PROJECT/skill).read_bytes()
+        for skill_name in ("novel-writing", "novel-narration", "novel-emotion", "story-principles"):
+            skill=f"skills/{skill_name}/SKILL.md"
+            assert (workspace/".agents"/skill).read_bytes() == (PROJECT/skill).read_bytes()
         return service
 
     def run(tool,**args):
@@ -59,6 +60,7 @@ def verify(archive, temp):
 
     binary=configure("read-only")
     assert not run("get_capabilities")["local_embeddings"]
+    assert run("get_capabilities")["character_consistency"]
     assert run("list_novels")==[]
     workspace=workspace.rename(temp/"02 再次移动")
     project=workspace/"novel-studio"
@@ -67,6 +69,12 @@ def verify(archive, temp):
     b=run("create_novel",title=name,request_id="one")["novel_id"]
     assert run("list_novels")[0]["title"]==name
     assert run("get_novel",novel_id=b)["data"]["title"]==name
+    created=run("apply_changes",novel_id=b,base_rev=1,request_id="setup",
+                changes=[dict(kind="chapter",title="首章",local_id="@c"),
+                         dict(kind="character",title="测试人物",fields={"人物定位":"主角","底线":"保密"})])["created"]
+    report=run("review_character_consistency",novel_id=b,chapter_id=created["@c"],draft="临时草稿")
+    assert report["data"]["character_count"]==1 and "保密" in str(report["data"]["materials"])
+    assert report["book_rev"]==2
     assert (Path(env["NOVEL_HOME"])/b/"novel.db").is_file()
     print("PASS checksum, file allowlist, relocation, Skill, MCP and standalone library")
 

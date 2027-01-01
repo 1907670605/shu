@@ -248,6 +248,38 @@ p,
   grid-template-columns: repeat(auto-fill, minmax(315px, 1fr));
   gap: 20px;
 }
+.book-card {
+  min-width: 0;
+  position: relative;
+}
+.book-card .book {
+  width: 100%;
+}
+.delete-book {
+  position: absolute;
+  right: 12px;
+  top: 10px;
+  color: var(--muted);
+}
+.delete-book:hover,
+.delete-book:focus-visible {
+  background: #b6494517;
+  color: #c85243;
+}
+.delete-title {
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.bookdesc .restore-book {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--ink);
+}
+.restore-book svg {
+  width: 14px;
+}
 .book,
 .newbook {
   gap: 19px;

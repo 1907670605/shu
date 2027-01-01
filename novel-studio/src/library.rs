@@ -26,6 +26,73 @@ pub(super) fn location() -> PathBuf {
                 .join("NovelStudio")
         })
 }
+
+// Hold this handle for the entire operation, including any open SQLite
+// connections. Only moving a book needs exclusive access to its directory.
+pub(super) fn shelf_guard(root: &Path, moving: bool) -> Result<fs::File> {
+    fs::create_dir_all(root)?;
+    #[cfg(unix)]
+    let handle = fs::File::open(root)?;
+    #[cfg(not(unix))]
+    let handle = {
+        let path = root.join(".shelf.lock");
+        ensure!(!path.is_symlink(), "无效书架锁");
+        fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?
+    };
+    if moving {
+        handle.try_lock().context("BUSY 书库正在使用，请稍后重试")?;
+    } else {
+        handle.lock_shared()?;
+    }
+    Ok(handle)
+}
+
+pub(super) fn trash(root: &Path) -> Result<PathBuf> {
+    let dir = root.join("Trash");
+    ensure!(!dir.is_symlink(), "INVALID_FILE 回收站不可为链接");
+    Ok(dir)
+}
+
+pub(super) fn move_book(root: &Path, id: &str, a: &V, deleting: bool) -> Result<V> {
+    let bin = trash(root)?;
+    let live = root.join(id);
+    let deleted = bin.join(id);
+    let (src, dst) = if deleting {
+        (&live, &deleted)
+    } else {
+        (&deleted, &live)
+    };
+    ensure!(
+        !src.is_symlink() && src.is_dir(),
+        "NOT_FOUND 请刷新书架后核对作品"
+    );
+    ensure!(
+        !dst.is_symlink() && !dst.try_exists()?,
+        "CONFLICT 目标已存在，未覆盖任何作品"
+    );
+    let title = req(a, "title")?;
+    let revision = {
+        let c = db(&src.join("novel.db"))?;
+        let book = get(&c, "book")?;
+        let revision = rev(&c)?;
+        ensure!(
+            book["title"] == title && a["base_rev"] == revision,
+            "VERSION_CONFLICT 作品已变更，请刷新后核对书名及版本"
+        );
+        revision
+    };
+    if deleting {
+        fs::create_dir_all(&bin)?;
+    }
+    // One same-volume rename preserves the DB, sidecars, versions and backups.
+    fs::rename(src, dst).context("无法移动作品，已保留原目录")?;
+    Ok(json!({"novel_id":id,"title":title,"book_rev":revision,"deleted":deleting}))
+}
 fn read_snapshot(path: &Path) -> Result<Connection> {
     ensure!(
         path.is_file() && !path.is_symlink(),
@@ -98,6 +165,10 @@ fn materialize(src: &Connection, out: &Path, rename: bool) -> Result<()> {
 pub(super) fn restore(root: &Path, path: &Path, identity: Option<&str>) -> Result<String> {
     let source = read_snapshot(path)?;
     let id = identity.map(str::to_owned).unwrap_or_else(uid);
+    ensure!(
+        !trash(root)?.join(&id).try_exists()?,
+        "DELETED 该作品已在回收站中，请从回收站恢复"
+    );
     let target = root.join(&id);
     ensure!(!target.is_symlink(), "目标目录不可为链接");
     fs::create_dir_all(&target)?;
@@ -116,10 +187,15 @@ pub(super) fn ensure_library(root: &Path) -> Result<()> {
     if !old.is_dir() || old.is_symlink() || root == old {
         return Ok(());
     }
+    let bin = trash(root)?;
     for ent in fs::read_dir(old)? {
         let ent = ent?;
         let id = ent.file_name().to_string_lossy().to_string();
-        if !valid(&id) || !ent.file_type()?.is_dir() || root.join(&id).join("novel.db").exists() {
+        if !valid(&id)
+            || !ent.file_type()?.is_dir()
+            || root.join(&id).join("novel.db").exists()
+            || bin.join(&id).try_exists()?
+        {
             continue;
         }
         let src = ent.path().join("novel.db");

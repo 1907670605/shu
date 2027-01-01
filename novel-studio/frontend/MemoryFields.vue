@@ -23,7 +23,14 @@ const isDue = computed(() =>
 const needsSource = computed(
   () =>
     isState.value ||
-    ["knowledge", "reveal", "foreshadowing", "task"].includes(props.entry.kind),
+    [
+      "knowledge",
+      "reveal",
+      "foreshadowing",
+      "task",
+      "relation",
+      "issue",
+    ].includes(props.entry.kind),
 );
 const hint = computed(() => {
   switch (props.entry.kind) {
@@ -35,6 +42,11 @@ const hint = computed(() => {
     case "foreshadowing":
       return "按章提醒。移动章节时，提醒会跟随该章。";
     case "event":
+      return "记录选择时，主体选实际做决定的人。在下方填情境和行为，原文短引可在关联页补充。只有状态变化才需填写属性与变为。";
+    case "relation":
+      return "选择关系成立的章节。后续转变用事件或事实记录，主体选这段关系。";
+    case "issue":
+      return "关联待复核的章节和人物，写下原句、依据与处理建议。";
     case "fact":
       return "只改变所选主体的属性。参与者和前置事件可在“关联”中添加。";
     default:
@@ -45,9 +57,9 @@ const hint = computed(() => {
 <template>
   <div v-if="needsSource" class="memory-fields">
     <label v-if="isState"
-      >变化主体
+      >{{ entry.kind === "event" ? "行动或变化主体" : "变化主体" }}
       <select v-model="entry.subject" aria-label="变化主体">
-        <option value="">无状态变化</option>
+        <option value="">未指定主体</option>
         <option
           v-for="r in active.filter((r) => stateKinds.includes(r.kind))"
           :key="r.id"

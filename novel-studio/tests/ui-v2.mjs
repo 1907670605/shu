@@ -32,7 +32,12 @@ const { created } = api("apply_changes", {
       local_id: "@c1",
     },
     { kind: "chapter", title: "远山", local_id: "@c2" },
-    { kind: "character", title: "摆渡人", local_id: "@p" },
+    {
+      kind: "character",
+      title: "摆渡人",
+      local_id: "@p",
+      fields: { 旧字段: "保留自定义内容", 身份: "后来才有的身份" },
+    },
     { kind: "item", title: "铜钱", local_id: "@coin" },
   ],
 });
@@ -55,6 +60,14 @@ const event = api("apply_changes", {
       local_id: "@ev",
     },
     { kind: "knowledge", title: "古币来历", viewer: p, source: c1 },
+    {
+      kind: "event",
+      title: "拾金",
+      subject: p,
+      source: c1,
+      excerpt: "捡到了一片铜钱",
+      fields: { 情境: "拾遗", 行为: "捡到铜钱", 标签: "拾遗" },
+    },
     { kind: "reveal", title: "岸边的马车", source: c1 },
     { kind: "foreshadowing", title: "青铜旧事", source: c1, due: c2 },
   ],
@@ -97,7 +110,8 @@ try {
   await expect(page.locator(".workflow")).toContainText("1 / 6");
   await click("创作上下文");
   await expect(dialog).toContainText("青铜旧事");
-  await page.screenshot({ path: "docs/创作上下文.png" });
+  const screenshots = process.env.STUDIO_SCREENSHOTS || "docs";
+  await page.screenshot({ path: join(screenshots, "创作上下文.png") });
   await page.getByLabel("预览视角").selectOption(p);
   await expect(dialog).toContainText("古币来历");
   await expect(dialog).not.toContainText("岸边的马车");
@@ -110,7 +124,7 @@ try {
   await click("修改影响");
   await expect(dialog).toContainText("归还失物");
   await expect(dialog).toContainText("间接");
-  await page.screenshot({ path: "docs/修改影响.png" });
+  await page.screenshot({ path: join(screenshots, "修改影响.png") });
   await close();
   await click("世界状态");
   await expect(page.locator(".state")).toHaveCount(1);
@@ -122,6 +136,76 @@ try {
   await page.getByLabel("查询时点").selectOption("start");
   await expect(page.locator(".state")).toHaveCount(0);
   await close();
+  await click("人物");
+  await page.locator(".treelist button").filter({ hasText: "摆渡人" }).click();
+  await page.getByLabel("人物定位", { exact: true }).fill("主角");
+  await page.getByLabel("价值观", { exact: true }).fill("不贪小利");
+  await page
+    .locator(".profile summary")
+    .filter({ hasText: "行事分寸" })
+    .click();
+  await page.getByLabel("行为原则", { exact: true }).fill("失物归还原主");
+  await page.getByLabel("复核词", { exact: true }).fill("收下、报酬");
+  await click("保存");
+  await expect(page.getByLabel("旧字段", { exact: true })).toHaveValue(
+    "保留自定义内容",
+  );
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+  await click("回查人物行为");
+  await expect(dialog).toContainText("拾金");
+  await page.getByLabel("检索行为").fill("失火");
+  await click("检索");
+  await expect(dialog).toContainText("暂无可用记录");
+  await page.getByLabel("检索行为").fill("拾遗");
+  await click("检索");
+  await dialog.getByText("拾金", { exact: false }).first().click();
+  await expect(dialog).toContainText("捡到了一片铜钱");
+  await close();
+  await click("大纲");
+  await click("远山");
+  await page.getByLabel("添加人物关联").selectOption(p);
+  await click("保存");
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+  await expect(page.getByLabel("移除人物关联 摆渡人")).toBeVisible();
+  await click("创作上下文");
+  await expect(dialog).toContainText("失物归还原主");
+  await expect(dialog).not.toContainText("后来才有的身份");
+  await close();
+  await page.fill(".body", "摆渡人没有收下。");
+  await click("人物一致性复核");
+  await expect(dialog).toContainText("临时草稿");
+  await expect(dialog.locator(".check")).toContainText("复核词命中 1 处");
+  await expect(dialog.locator(".check")).toContainText("摆渡人没有收下。");
+  await expect(dialog).toContainText("人物以往选择");
+  await expect(dialog).toContainText("失物归还原主");
+  await expect(dialog).not.toContainText("后来才有的身份");
+  await page.screenshot({ path: ".tools/character-review.png" });
+  await close();
+  await expect(page.locator(".body")).toHaveValue("摆渡人没有收下。");
+  await click("保存");
+  await expect(
+    page.getByRole("button", { name: "保存", exact: true }),
+  ).toBeDisabled();
+  await click("人物一致性复核");
+  await click("记录待查问题");
+  await expect(dialog).toContainText("已关联人物「摆渡人」");
+  await expect(page.getByLabel("记忆来源章节")).toHaveValue(c2);
+  await dialog.locator("textarea").fill("核实拒绝报酬的原因。");
+  await click("创建问题");
+  await expect(page.locator(".title")).toHaveValue("摆渡人 · 远山的选择待核对");
+  const issue = api("get_records", { novel_id, kind: "issue" }).data.items[0];
+  expect(issue.links).toEqual([p]);
+  expect(issue.source).toBe(c2);
+  expect(
+    api("review_character_consistency", {
+      novel_id,
+      chapter_id: c2,
+    }).data.materials.some((m) => m.record.id === issue.id && m.required),
+  ).toBeTruthy();
   await click("剧情");
   await page
     .locator(".treelist button")
@@ -165,7 +249,7 @@ try {
   await close();
   await expect(page.locator(".book")).toHaveCount(2);
   console.log(
-    "PASS V2 UI timeline, state, character/reader perspectives, workflow, impact, hybrid search and backup transfer",
+    "PASS V2 UI profiles, chapter links, behavior history, draft review, timeline, perspectives, workflow, impact, hybrid search and backup transfer",
   );
 } finally {
   await browser.close();

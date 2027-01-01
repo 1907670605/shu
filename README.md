@@ -24,7 +24,7 @@ cd shu
 bash setup.sh --read-write
 ```
 
-安装脚本构建桌面端与 MCP，检查服务，再生成本机项目级 `.codex/config.toml` 和 `.agents/skills/novel-writing`。不修改全局配置。只允许查询时使用 `bash setup.sh --read-only`，这也是省略权限参数时的默认行为。读写授权覆盖此书库里的所有作品。
+安装脚本构建桌面端与 MCP，检查服务，生成本机项目级 `.codex/config.toml`，并在 `.agents/skills/` 下安装小说写作 `novel-writing`、故事创作原则 `story-principles`、旁白 `novel-narration` 和人物情绪 `novel-emotion`。不修改全局配置。只允许查询时使用 `bash setup.sh --read-only`，这也是省略权限参数时的默认行为。读写授权覆盖此书库里的所有作品。
 
 用 Codex 打开 **shu 根目录**，信任项目并新建会话。可以先说“请用 novel-manager 检查连接状态，列出本机书架，暂时不要修改作品”。若装有 Codex CLI，也可在根目录执行 `codex mcp get novel-manager` 核对配置。后续升级先保存作品、退出程序并关闭使用该服务的会话，然后在根目录执行 `git pull --ff-only` 和同一条安装命令。
 

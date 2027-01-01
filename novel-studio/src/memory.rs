@@ -2,6 +2,7 @@
 //! never from wall-clock times or lexical comparisons of chapter IDs.
 use super::*;
 use std::collections::VecDeque;
+mod characters;
 
 #[derive(Clone, Copy)]
 struct Hop<'a> {
@@ -257,18 +258,34 @@ struct Candidate<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Projection {
     Full,
+    Profile,
     Reference,
     Summary,
     PriorText,
     Known,
 }
 
-fn material(c: &Connection, entry: &Candidate<'_>) -> Result<V> {
+fn material(
+    c: &Connection,
+    entry: &Candidate<'_>,
+    cast: &characters::Cast<'_>,
+    draft: Option<&str>,
+) -> Result<V> {
     let r = entry.row;
-    let mut record = if entry.projection == Projection::Reference {
+    let mut record = if entry.projection == Projection::Profile {
+        cast.profiles[s(r, "id")].clone()
+    } else if entry.projection == Projection::Reference {
         json!({"id":r["id"],"kind":r["kind"],"version":r["version"],"title":r["title"],"reference_only":true})
     } else {
-        let d = get(c, s(r, "id"))?;
+        let mut d = get(c, s(r, "id"))?;
+        if r["kind"] == "chapter" && entry.projection == Projection::Full {
+            if let Some(text) = draft {
+                d["body"] = json!(text);
+                d["words"] = json!(text.chars().filter(|ch| !ch.is_whitespace()).count());
+                d["summary"] = json!("");
+                d["unsaved_draft"] = json!(true);
+            }
+        }
         match entry.projection {
             Projection::Known | Projection::PriorText => json!({
                 "id":d["id"],"version":d["version"],"kind":d["kind"],"title":d["title"],
@@ -311,19 +328,31 @@ fn prior_groups<'a>(ch: &[&'a V], map: &Index<'a>, index: usize) -> Vec<&'a V> {
     groups
 }
 
-fn context<'a>(
-    c: &Connection,
-    a: &V,
+#[derive(Clone, Copy)]
+struct ChapterScope<'a, 'b> {
     ls: &'a [V],
-    map: &Index<'a>,
-    order: &Order<'_>,
-    ch: &[&'a V],
+    map: &'b Index<'a>,
+    order: &'b Order<'a>,
+    ch: &'b [&'a V],
     index: usize,
-) -> Result<V> {
+}
+
+fn context<'a>(c: &Connection, a: &V, scope: ChapterScope<'a, '_>, checking: bool) -> Result<V> {
+    let ChapterScope {
+        ls,
+        map,
+        order,
+        ch,
+        index,
+    } = scope;
     let cid = req(a, "chapter_id")?;
     let viewer = s(a, "viewer_id");
     let author = viewer.is_empty() || viewer == "author";
     let reader = viewer == "reader";
+    ensure!(
+        author || !checking && a.get("character_ids").is_none(),
+        "INVALID_INPUT 仅作者可指定人物或复核草稿"
+    );
     ensure!(
         author || reader || map.get(viewer).is_some_and(|r| r["kind"] == "character"),
         "INVALID_INPUT viewer_id 必须为角色 ID、reader 或 author"
@@ -338,7 +367,7 @@ fn context<'a>(
             if !selected.insert(id.to_owned()) {
                 return;
             }
-            if r["review"] == true {
+            if r["review"] == true || projection == Projection::Profile && uncertain(r) {
                 review.push(id.to_owned());
                 if projection == Projection::Summary {
                     return;
@@ -365,6 +394,7 @@ fn context<'a>(
     let last: HashSet<_> = playback.state.values().map(|e| s(e, "record")).collect();
     let mut related = HashSet::new();
     let mut ancestry = HashSet::new();
+    let mut cast = characters::Cast::default();
     if author {
         let mut current = cid;
         while let Some(&r) = map.get(current) {
@@ -387,6 +417,22 @@ fn context<'a>(
                 related.extend(arr(&r["links"]).iter().map(strv));
             }
         }
+        cast = characters::Cast::collect(c, a, scope, &before, &broken, &related, checking)?;
+        related.extend(cast.profiles.keys().copied());
+        // Follow only the relationship itself, never the entire social graph.
+        for r in ls.iter().filter(|r| {
+            r["kind"] == "relation"
+                && active(r)
+                && (s(r, "source").is_empty() || prior(r))
+                && arr(&r["links"])
+                    .iter()
+                    .filter(|v| cast.profiles.contains_key(strv(v)))
+                    .take(2)
+                    .count()
+                    == 2
+        }) {
+            related.insert(s(r, "id"));
+        }
     }
     for r in ls.iter().filter(|r| active(r)) {
         let k = s(r, "kind");
@@ -403,6 +449,13 @@ fn context<'a>(
             }
             continue;
         }
+        if k == "issue" && !pending(r) {
+            continue;
+        }
+        if k == "issue" && s(r, "source") == cid {
+            push(r, "本章待解决问题", 1, true, Projection::Full);
+            continue;
+        }
         if !s(r, "source").is_empty() && !prior(r) {
             continue;
         }
@@ -412,6 +465,14 @@ fn context<'a>(
         let participant = related.contains(s(r, "subject"))
             || related.contains(s(r, "viewer"))
             || arr(&r["links"]).iter().any(|v| related.contains(strv(v)));
+        // Tentative events must not re-enter the context as generic history
+        // after being excluded from a character's verified decisions.
+        if matches!(k, "event" | "fact" | "knowledge" | "reveal")
+            && r["review"] != true
+            && (uncertain(r) || !prior(r))
+        {
+            continue;
+        }
         if s(r, "parent") == cid && k == "scene" {
             push(r, "本章场景", 0, true, Projection::Full);
         } else if k == "preference" || k == "rule" && r["locked"] == true {
@@ -420,6 +481,26 @@ fn context<'a>(
             push(r, "到期任务与伏笔", 1, true, Projection::Full);
         } else if pending(r) && (direct || participant) {
             push(r, "相关未完成事项", 1, true, Projection::Full);
+        } else if cast.profiles.contains_key(id) {
+            push(r, "人物档案与行事分寸", 1, true, Projection::Profile);
+        } else if k == "relation" && direct && prior(r) && !uncertain(r) {
+            push(r, "章前人物关系", 2, true, Projection::Full);
+        } else if last.contains(id) && participant && !broken.contains(id) {
+            push(r, "章首状态", 2, true, Projection::Full);
+        } else if let Some(&rank) = cast.decisions.get(id) {
+            push(
+                r,
+                "人物以往选择",
+                if rank == 0 { 2 } else { 3 },
+                direct || checking && rank == 0,
+                Projection::Full,
+            );
+        } else if k == "knowledge"
+            && cast.profiles.contains_key(s(r, "viewer"))
+            && prior(r)
+            && !uncertain(r)
+        {
+            push(r, "相关人物认知", 3, direct, Projection::Full);
         } else if matches!(k, "chapter" | "volume" | "arc" | "scene" | "novel" | "idea")
             || broken.contains(id)
         {
@@ -437,13 +518,14 @@ fn context<'a>(
                     Projection::Reference,
                 );
             }
-        } else if matches!(k, "fact" | "event" | "reveal" | "knowledge") && !prior(r) {
-            // Undated facts cannot establish what was true in this chapter.
-            continue;
-        } else if direct || last.contains(id) && participant {
+        } else if direct {
             push(r, "直接关联与必要状态", 2, true, Projection::Full);
         } else if participant {
             push(r, "相关经历", 4, false, Projection::Full);
+        } else if checking {
+            // The review is scoped to this cast. Whole-book material belongs
+            // in the normal writing context.
+            continue;
         } else if pending(r) {
             push(r, "未完成事项", 5, false, Projection::Full);
         } else if prior(r) || matches!(k, "rule" | "plot") {
@@ -456,7 +538,7 @@ fn context<'a>(
             push(r, g, 7, false, Projection::Full);
         }
     }
-    if author {
+    if author && !checking {
         for group in prior_groups(ch, map, index) {
             let title = if group["kind"] == "volume" {
                 "前卷回顾"
@@ -466,7 +548,7 @@ fn context<'a>(
             push(group, title, 4, false, Projection::Summary);
         }
     }
-    if author || reader {
+    if !checking && (author || reader) {
         let recent = a["recent_count"].as_u64().unwrap_or(3).min(10) as usize;
         for (i, r) in ch[..index]
             .iter()
@@ -498,6 +580,8 @@ fn context<'a>(
     picks.sort_by_key(|p| {
         (
             p.priority,
+            !p.required,
+            cast.decisions.get(s(p.row, "id")).copied().unwrap_or(0),
             std::cmp::Reverse(*order.get(s(p.row, "source")).unwrap_or(&0)),
         )
     });
@@ -511,7 +595,12 @@ fn context<'a>(
     for item in picks {
         let id = s(item.row, "id");
         if used + 80 <= limit {
-            let value = material(c, &item)?;
+            let value = material(
+                c,
+                &item,
+                &cast,
+                if checking { a["draft"].as_str() } else { None },
+            )?;
             let size = value.to_string().chars().count();
             if used + size <= limit {
                 if item.projection != Projection::Summary
@@ -533,12 +622,23 @@ fn context<'a>(
     }
     review.sort_unstable();
     review.dedup();
-    Ok(
-        json!({"chapter_id":cid,"viewer_id":viewer,"materials":materials,
+    let mut result = json!({"chapter_id":cid,"viewer_id":viewer,"materials":materials,
         "complete_for_required":omitted_required.is_empty() && required_review.is_empty(),
         "omitted":omitted,"omitted_total":omitted_total,"omitted_offset":offset,"omitted_required":omitted_required,"review_required":review,
-        "blocked_by_review":required_review,"budget_chars":limit,"used_chars":used}),
-    )
+        "blocked_by_review":required_review,"budget_chars":limit,"used_chars":used});
+    if author {
+        result["character_count"] = json!(cast.profiles.len());
+        result["ambiguous_names"] = json!(cast.ambiguous);
+    }
+    if checking {
+        result["assessment"] = json!("待结合原文判断");
+        result["draft_source"] = json!(if a.get("draft").is_some() {
+            "临时草稿"
+        } else {
+            "已保存正文"
+        });
+    }
+    Ok(result)
 }
 
 fn tasks(ls: &[V], ch: &[&V], a: &V) -> V {
@@ -647,7 +747,19 @@ pub(super) fn query_v2(c: &Connection, name: &str, a: &V, ls: &[V]) -> Result<V>
     let index = *order.get(cid).context("NOT_FOUND 章节不存在或已归档")?;
     match name {
         "get_world_snapshot" => snapshot(c, a, ls, &map, &order, index),
-        "get_writing_context" => context(c, a, ls, &map, &order, &ch, index),
+        "get_character_history" => characters::history_page(c, a, ls, &map, &order, index),
+        "get_writing_context" | "review_character_consistency" => context(
+            c,
+            a,
+            ChapterScope {
+                ls,
+                map: &map,
+                order: &order,
+                ch: &ch,
+                index,
+            },
+            name == "review_character_consistency",
+        ),
         _ => bail!("UNKNOWN_TOOL"),
     }
 }

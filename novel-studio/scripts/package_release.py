@@ -7,12 +7,17 @@ import re
 import tarfile
 import zipfile
 
+if __package__:
+    from .install_codex import SKILL_NAMES
+else:
+    from install_codex import SKILL_NAMES
+
 
 def contents(system):
     common = [
         "scripts/install_codex.py",
         "scripts/vectors_setup.py",
-        "skills/novel-writing/SKILL.md",
+        *(f"skills/{name}/SKILL.md" for name in SKILL_NAMES),
         "docs/部署.md",
     ]
     if system == "Darwin":

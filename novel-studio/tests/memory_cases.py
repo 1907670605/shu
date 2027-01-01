@@ -64,6 +64,146 @@ class MemoryCases(unittest.TestCase):
     def snapshot(self, i, **kw):
         return self.read("get_world_snapshot", chapter_id=self.ch[i], **kw)
 
+    def review(self, i, **kw):
+        return self.read("review_character_consistency", chapter_id=self.ch[i], **kw)
+
+    def decisions(self, i, **kw):
+        return self.read("get_character_history", chapter_id=self.ch[i], id=self.lin, **kw)
+
+    def test_cast_is_author_only_and_scoped_to_outline(self):
+        self.write(1, "师妹第一次见到林安。")
+        self.write(4, "后文的变故。")
+        ids = self.apply(
+            dict(id=self.lin, expected_version=1, fields={"人物定位":"主角","价值观":"不占人便宜",
+                "初始身份":"学徒","身份":"后文身份","私密备注":"隐藏消息","别名":"后文称号"}),
+            dict(id=self.mei, expected_version=1, fields={"别名":"小鱼、阿鱼","口吻":"不敢直呼其名"}),
+            dict(kind="character", local_id="@future", title="吴七", source=self.ch[4], fields={"性格":"后文才有"}),
+            dict(kind="character", local_id="@a", title="掌柜甲", fields={"别名":"掌柜"}),
+            dict(kind="character", local_id="@b", title="掌柜乙", fields={"别名":"掌柜"}),
+            dict(kind="character", local_id="@single", title="丁"),
+            dict(kind="scene", title="初访", parent=self.ch[2], body="阿鱼向掌柜问起吴七和丁。"),
+            dict(kind="relation", title="师兄妹", links=[self.lin,self.mei], source=self.ch[1], body="师妹敬重师兄"),
+            dict(kind="fact", title="入门", subject=self.lin, source=self.ch[1], fields={"属性":"身份","变为":"正式弟子"}),
+            dict(kind="fact", title="晋升", subject=self.lin, source=self.ch[4], fields={"属性":"身份","变为":"掌门"}),
+        )
+        ctx = self.context(2)
+        self.assertEqual(ctx["character_count"],2)
+        self.assertEqual(ctx["ambiguous_names"],1)
+        profiles = {m["record"]["id"]:m for m in ctx["materials"] if "selected_by" in m["record"]}
+        self.assertEqual(set(profiles),{self.lin,self.mei})
+        self.assertTrue(all(m["required"] for m in profiles.values()))
+        self.assertEqual(profiles[self.lin]["record"]["selected_by"],"主角")
+        for item in ["不占人便宜","不敢直呼其名","学徒","正式弟子","师妹敬重师兄"]:
+            self.assertIn(item, str(ctx))
+        for item in ["后文身份","第四章才知道","隐藏消息","后文称号","后文才有","掌门"]:
+            self.assertNotIn(item, str(ctx))
+        for viewer in ["reader",self.lin,self.mei]:
+            scope=self.context(2,viewer_id=viewer)
+            self.assertNotIn("character_count",scope)
+            self.assertNotIn("不占人便宜",str(scope))
+        self.assertEqual(self.context(2,character_ids=[ids["@a"],ids["@single"]])["character_count"],4)
+        self.assertEqual(self.read("get_records",id=self.ch[2])["links"],[])
+        self.assertIn(self.lin,self.review(2,budget_chars=1)["omitted_required"])
+        self.assertIn("掌门",str(self.context(5)))
+
+    def test_behavior_ranking_ownership_and_stale_quotes(self):
+        self.write(1, "林安只取一块饼。",
+            dict(kind="event", title="谢绝厚礼", source=self.ch[1], excerpt="只取一块饼",
+                 subject=self.lin, links=[self.mei], fields={"情境":"乡亲答谢","行为":"只够一餐","标签":"馈赠、谢礼"}),
+            dict(kind="event", title="旁人选择", source=self.ch[1], subject=self.mei, links=[self.lin]),
+            dict(kind="event", title="多人同场", source=self.ch[1], links=[self.lin,self.mei]),
+            dict(kind="event", title="尚未发生", source=self.ch[1], subject=self.lin, status="计划中"),
+            dict(kind="event", title="旧档", source=self.ch[1], links=[self.lin]))
+        self.write(2, "林安进门。",
+            dict(kind="event", title="进门", source=self.ch[2], subject=self.lin, fields={"行为":"拜师"}))
+        self.write(3, "离开。", dict(kind="event",title="未来选择",source=self.ch[3],subject=self.lin))
+        self.assertEqual(self.decisions(1)["total"],0)
+        history=self.decisions(3)
+        self.assertEqual([d["title"] for d in history["items"]],["进门","旧档","谢绝厚礼"])
+        self.assertEqual(history["items"][1]["attribution"],"仅关联")
+        self.assertEqual(self.decisions(3,offset=2,limit=1)["items"][0]["chapter_number"],1)
+        self.assertEqual(self.decisions(3,query="乡亲馈赠")["items"][0]["excerpt"],"只取一块饼")
+        self.assertEqual(self.decisions(3,query="荒山")["total"],0)
+        ctx=self.review(3, draft="林安再遇馈赠。")
+        matches=[m["record"]["title"] for m in ctx["materials"] if m["group"]=="人物以往选择"]
+        self.assertEqual(matches,["谢绝厚礼","进门"])
+        self.assertNotIn("未来选择",str(ctx))
+        self.assertNotIn("尚未发生",str(ctx))
+        self.write(1,"一切都改了。")
+        self.assertEqual(self.decisions(3,query="馈赠")["total"],0)
+        self.assertGreater(self.decisions(3)["excluded_unverified"],0)
+        self.assertNotIn("谢绝厚礼",str(self.review(3,character_ids=[self.lin])))
+
+    def test_review_draft_is_read_only_and_never_a_verdict(self):
+        self.write(2, "已保存的旧稿。")
+        self.apply(dict(id=self.lin, expected_version=1, fields={"行为原则":"只取所需","复核词":"收下、供奉"}))
+        ctx=self.review(2,draft="🍵林安没收下，师妹收下了。")
+        self.assertEqual(ctx["assessment"],"待结合原文判断")
+        self.assertNotIn("已保存的旧稿",str(ctx))
+        self.assertNotIn("私密摘要",str(ctx))
+        people={m["record"]["id"]:m["record"] for m in ctx["materials"] if "check" in m["record"]}
+        self.assertEqual(set(people),{self.lin,self.mei})
+        self.assertEqual(people[self.lin]["check"]["match_count"],2)
+        self.assertEqual(people[self.lin]["check"]["matches"][0]["position"],5)
+        self.assertIn("缺少取舍依据",str(people[self.mei]))
+        self.assertNotIn("check",str(self.context(2)))
+        self.assertEqual(self.read("get_records",id=self.ch[2])["body"],"已保存的旧稿。")
+        self.assertLessEqual(ctx["used_chars"],ctx["budget_chars"])
+        self.assertEqual(sum(len(json.dumps(m,ensure_ascii=False,separators=(",",":"))) for m in ctx["materials"]),ctx["used_chars"])
+
+    def test_unlinked_legacy_cast_and_repeated_choices(self):
+        for i in (1,2):
+            self.write(i,"林安谢绝礼物。",*[
+                dict(kind="event", title=f"礼物{n}", subject=self.lin, source=self.ch[i],
+                     fields={"标签":"馈赠", "行为":"婉拒"}) for n in range(2)])
+        # Replace the current chapter body, leaving only one prior mention.
+        self.assertEqual(self.review(2,draft="")["character_count"],0)
+        self.assertEqual(self.context(2)["character_count"],1)
+        ctx=self.context(3)
+        self.assertEqual(ctx["character_count"],1)
+        self.assertIn("近章常见，需确认",str(ctx))
+        self.assertEqual(self.read("get_records",id=self.ch[3])["links"],[])
+        report=self.review(3,draft="又有人馈赠。")
+        profile=next(m["record"] for m in report["materials"] if m["record"]["id"]==self.lin)
+        self.assertEqual(profile["check"]["repeated"],[{"tag":"馈赠","chapters":2}])
+        self.assertEqual(profile["check"]["history_count"],4)
+        self.apply(dict(id=self.ch[3],expected_version=1,fields={"视角":"师妹"}))
+        profiles=[m["record"] for m in self.context(3)["materials"] if "selected_by" in m["record"]]
+        self.assertEqual([r["id"] for r in profiles],[self.mei])
+
+    def test_unresolved_character_issue_follows_the_person(self):
+        self.write(2, "林安答应了。")
+        issue = self.apply(dict(kind="issue", local_id="@issue", title="为何破例",
+            source=self.ch[2], links=[self.lin], excerpt="答应了"))["@issue"]
+        self.assertNotIn("为何破例", str(self.review(1,character_ids=[self.lin])))
+        for chapter in [2,3]:
+            ctx=self.review(chapter,character_ids=[self.lin])
+            self.assertTrue(any(m["record"]["id"]==issue and m["required"] for m in ctx["materials"]))
+        self.apply(dict(id=issue,expected_version=1,status="完成"))
+        for chapter in [2,3]:
+            self.assertNotIn("为何破例",str(self.review(chapter,character_ids=[self.lin])))
+
+    def test_atomic_links_and_reordered_history(self):
+        self.apply(dict(id=self.ch[1],expected_version=1,links=[self.coin,self.lin]))
+        result=self.run_tool("commit_chapter",chapter_id=self.ch[1],expected_version=2,title="第一章",
+            request_id=str(uuid4()),base_rev=self.rev,body="林安留下。",summary="选择",
+            character_ids=[self.lin,self.mei,"@a"],changes=[
+                dict(kind="character",title="阿文",local_id="@a"),
+                dict(kind="event",subject=self.lin,source=self.ch[1],title="留下")])
+        self.assertEqual(self.read("get_records",id=self.ch[1])["links"],[self.coin,self.lin,self.mei,result["created"]["@a"]])
+        self.assertEqual(self.decisions(2)["total"],1)
+        self.apply(dict(id=self.ch[1],expected_version=3,pos=999999))
+        self.assertEqual(self.decisions(2)["total"],0)
+        for ids in ([self.coin],[self.lin,self.lin],[123],["bad-id"]):
+            with self.assertRaisesRegex(AssertionError,"INVALID_"):
+                self.run_tool("commit_chapter",chapter_id=self.ch[2],expected_version=1,title="第二章",
+                    request_id=str(uuid4()),base_rev=self.rev,body="不能写入",summary="不能写入",character_ids=ids)
+        self.assertEqual(self.read("get_records",id=self.ch[2])["version"],1)
+        with self.assertRaisesRegex(AssertionError,"INVALID_INPUT"):
+            self.context(2,viewer_id="reader",character_ids=[self.lin])
+        with self.assertRaisesRegex(AssertionError,"VERSION_CONFLICT"):
+            self.review(2,at_rev=self.rev-1)
+
     def test_subject_ownership_and_continuity(self):
         self.write(1, "林安收下铜钱。",
                    dict(kind="event", title="收下铜钱", source=self.ch[1], subject=self.coin,

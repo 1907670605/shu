@@ -62,8 +62,12 @@ def exercise(root, samples):
     for v in range(2,6):
         insert([dict(id=cid,expected_version=v-1,body=text(i,v),
                      summary=f"林安收到第{i+1}封家书，版本{v}。") for i,cid in enumerate(chapters)], f"draft {v}")
-    people = insert([dict(kind="character",title=f"旅人{i+1}") for i in range(3000)], "people")
+    people = insert([dict(kind="character",title=f"旅人{i+1}",
+                     fields={"人物定位":"主角","行为原则":"先安置同行者","复核词":"渡口"} if i==0 else {})
+                     for i in range(3000)], "people")
     insert([dict(kind="event",title=f"通行{i+1}",source=chapters[i//20],links=[people[i%3000]],
+                 subject=people[0] if i%20==0 else "",
+                 fields={"行为":"安排渡船","标签":"渡口"} if i%20==0 else {},
                  body=f"旅人{i%3000+1}走过城门。") for i in range(20000)], "events")
     insert([dict(kind="fact",title=f"移居{i+1}",source=chapters[i//30],subject=people[i%3000],
                  fields={"属性":"地点","变为":f"城{i//3000}","原值":f"城{i//3000-1}" if i>=3000 else ""})
@@ -82,6 +86,14 @@ def exercise(root, samples):
     page = invoke("get_writing_context",chapter_id=chapters[-1],omitted_offset=200)
     assert not set(ctx["omitted"]).intersection(page["omitted"])
     report("context chars",ctx["used_chars"],"omitted",ctx["omitted_total"])
+    assert ctx["character_count"]==1
+    review=invoke("review_character_consistency",chapter_id=chapters[-1])
+    checks=[m["record"]["check"] for m in review["materials"] if "check" in m["record"]]
+    assert len(checks)==1 and checks[0]["history_count"]==999 and checks[0]["match_count"]>0
+    assert review["complete_for_required"] and review["used_chars"]<=24000
+    hits=invoke("get_character_history",chapter_id=chapters[-1],id=people[0],query="渡口",limit=3)
+    assert hits["total"]==999 and hits["items"][0]["chapter_number"]==999
+    report("character review, 999 prior decisions and source order passed")
     snap = invoke("get_world_snapshot",chapter_id=chapters[-1])
     assert not snap["issues"] and len(snap["state"])==3000
     assert snap["state"][people[0]+" / 地点"]["value"]=="城9"

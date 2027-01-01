@@ -123,8 +123,23 @@ try {
   await page.keyboard.press("Escape");
   await click("书架");
   await page.waitForSelector(".book");
+  const deleteBook = btn("删除《山海之间》");
+  await deleteBook.click();
+  await click("取消");
+  await expect(page.locator(".book")).toHaveCount(1);
+  await deleteBook.click();
+  await click("移入回收站");
+  await expect(page.locator(".book")).toHaveCount(0);
+  await click("回收站");
+  await expect(btn("恢复《山海之间》")).toBeVisible();
+  await page.screenshot({ path: ".tools/recycle.png" });
+  await click("恢复《山海之间》");
+  await expect(deleteBook).toBeVisible();
+  await page.screenshot({ path: ".tools/restored.png" });
+  await page.locator(".book").first().click();
+  await expect(page.locator(".body")).toHaveValue("码头的船夫");
   console.log(
-    "PASS shelf, book/chapters, MCP, external reload, rollback, characters, search, backup",
+    "PASS shelf, book/chapters, MCP, external reload, rollback, characters, search, backup, cancel deletion, recycle and restore",
   );
 } finally {
   await browser.close();
